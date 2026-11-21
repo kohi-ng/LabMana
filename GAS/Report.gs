@@ -6,30 +6,61 @@
  * các file .gs trong cùng project nên không cần import gì thêm).
  */
 // Đổi chuỗi này mỗi lần sửa; client hiển thị lại để biết web app đang chạy bản nào.
-var REPORT_BUILD_ = "2026-11-14-inline-v3";
+const REPORT_BUILD_ = "2026-11-22-t1-report";
 
-function handleCreateReport_(report) {
-  if (!report || typeof report !== "object") throw new Error("Thiếu dữ liệu báo cáo.");
-  // reportTitle: dòng tên bài người dùng nhập/chỉnh trong ô "Bài số" (mặc định = tên bài).
+function validateReportInput_(report) {
+  if (!report || typeof report !== "object" || Array.isArray(report)) {
+    throw AppError_(ERROR_CODES_.BAD_REQUEST, "Thiếu dữ liệu báo cáo.");
+  }
   const experimentTitle = reportText_(report.reportTitle || report.experimentTitle, 240);
   const reportDate = reportText_(report.date, 40);
   const semester = reportText_(report.semester, 100);
   const group = reportText_(report.group, 100);
   const people = Array.isArray(report.people) ? report.people.map(person => ({
-    name: reportText_(person.name, 160),
-    studentId: reportText_(person.studentId, 80)
+    name: reportText_(person && person.name, 160),
+    studentId: reportText_(person && person.studentId, 80)
   })).filter(person => person.name && person.studentId) : [];
   const steps = Array.isArray(report.steps) ? report.steps : [];
-  const imagesSkippedClient = Number(report.imagesSkipped) || 0; // ảnh chưa lên Drive (lưu dự phòng trong Firestore)
+
+  if (!people.length || !experimentTitle || !reportDate) {
+    throw AppError_(
+      ERROR_CODES_.BAD_REQUEST,
+      "Báo cáo cần có ít nhất một người (họ tên và MSSV), bài thí nghiệm và ngày báo cáo."
+    );
+  }
+  if (!steps.length || steps.length > 200) {
+    throw AppError_(ERROR_CODES_.BAD_REQUEST, "Số thao tác trong báo cáo không hợp lệ.");
+  }
+  const photoCount = steps.reduce((total, step) => total + (Array.isArray(step && step.photos) ? step.photos.length : 0), 0);
+  if (photoCount > 80) {
+    throw AppError_(ERROR_CODES_.BAD_REQUEST, "Báo cáo có quá nhiều ảnh (tối đa 80 ảnh).");
+  }
+  return {
+    experimentTitle: experimentTitle,
+    reportDate: reportDate,
+    semester: semester,
+    group: group,
+    people: people,
+    steps: steps,
+    photoCount: photoCount,
+    imagesSkippedClient: Math.max(0, Math.floor(Number(report.imagesSkipped) || 0))
+  };
+}
+
+function handleCreateReport_(report, cfg) {
+  const valid = validateReportInput_(report);
+  const rootFolderId = requireRootFolderId_(cfg);
+  const experimentTitle = valid.experimentTitle;
+  const reportDate = valid.reportDate;
+  const semester = valid.semester;
+  const group = valid.group;
+  const people = valid.people;
+  const steps = valid.steps;
+  const photoCount = valid.photoCount;
+  const imagesSkippedClient = valid.imagesSkippedClient;
   let imagesSkippedServer = 0;
   const skipReasons = [];
   const onPhotoSkipped = reason => { imagesSkippedServer++; skipReasons.push(String(reason || "").slice(0, 200)); };
-  if (!people.length || !experimentTitle || !reportDate) {
-    throw new Error("Báo cáo cần có ít nhất một người (họ tên và MSSV), bài thí nghiệm và ngày báo cáo.");
-  }
-  if (!steps.length || steps.length > 200) throw new Error("Số thao tác trong báo cáo không hợp lệ.");
-  const photoCount = steps.reduce((total, step) => total + (Array.isArray(step.photos) ? step.photos.length : 0), 0);
-  if (photoCount > 80) throw new Error("Báo cáo có quá nhiều ảnh (tối đa 80 ảnh).");
 
   const preparedSteps = steps.map(step => {
     const photos = Array.isArray(step.photos) ? step.photos : [];
@@ -54,14 +85,18 @@ function handleCreateReport_(report) {
           const inline = blobFromDataUrl_(photo.data_url, name);
           return { fileId: "", name: name, code: code, blob: inline, problem: inline ? "" : "ảnh lưu dự phòng không đọc được" };
         }
-        // Một ảnh hỏng/đã bị xóa trên Drive KHÔNG được làm hỏng cả báo cáo: bỏ qua ảnh đó và ghi lý do.
+        // Một ảnh hỏng/đã bị xóa trên Drive KHÔNG được làm hỏng cả báo cáo: bỏ qua ảnh đó và ghi lý do thân thiện.
+        if (!isValidFileId_(fileId)) {
+          return { fileId: fileId, name: name, code: code, blob: null, problem: "mã ảnh Drive không hợp lệ" };
+        }
         try {
           const file = DriveApp.getFileById(fileId);
-          if (!isInRootFolder_(file)) return { fileId: fileId, name: name, code: code, blob: null, problem: "ảnh không thuộc thư mục LabMana" };
+          if (!isInRootFolder_(file, rootFolderId)) return { fileId: fileId, name: name, code: code, blob: null, problem: "ảnh không thuộc thư mục LabMana" };
           if (file.isTrashed()) return { fileId: fileId, name: name, code: code, blob: null, problem: "ảnh đã bị xóa khỏi Drive (nằm trong thùng rác)" };
           return { fileId: fileId, name: name, code: code, blob: file.getBlob(), problem: "" };
         } catch (err) {
-          return { fileId: fileId, name: name, code: code, blob: null, problem: "không đọc được file Drive, có thể đã bị xóa vĩnh viễn: " + String(err).slice(0, 100) };
+          console.warn("[LabMana GAS][Report] Không đọc được file Drive " + fileId + ":", err);
+          return { fileId: fileId, name: name, code: code, blob: null, problem: "không đọc được file trên Drive (có thể đã bị xóa vĩnh viễn hoặc không có quyền)" };
         }
       })
     };
@@ -158,9 +193,8 @@ function handleCreateReport_(report) {
 
   document.saveAndClose();
   const file = DriveApp.getFileById(document.getId());
-  file.moveTo(DriveApp.getFolderById(ROOT_FOLDER_ID));
+  file.moveTo(DriveApp.getFolderById(rootFolderId));
   return {
-    ok: true,
     document_id: document.getId(),
     name: document.getName(),
     url: document.getUrl(),
@@ -244,13 +278,13 @@ function appendReportPhoto_(cell, photo, onSkipped, index) {
         image.setHeight(Math.max(1, Math.round(height * ratio)));
       }
     } catch (err) {
-      onSkipped("appendInlineImage: " + String(err));
-      const warning = cell.appendParagraph("Không nhúng được ảnh (" + String(err).slice(0, 140) + "); dùng link Drive bên dưới.");
+      console.warn(`Không chèn được ảnh ${photo.fileId}:`, err);
+      onSkipped("không thể nhúng ảnh trực tiếp vào Google Docs");
+      const warning = cell.appendParagraph("Không nhúng được ảnh trực tiếp; dùng link Drive bên dưới.");
       setReportTextStyle_(warning.editAsText(), false, 9);
-      console.warn(`Không chèn được ảnh ${photo.fileId}: ${err}`);
     }
   } else {
-    onSkipped(photo.problem || ("không có blob nhúng được: " + describeBlob_(photo.blob) + "; thumbnail Drive cũng không dùng được"));
+    onSkipped(photo.problem || ("không có ảnh nhúng được (" + describeBlob_(photo.blob) + ")"));
     const warning = cell.appendParagraph(photo.problem
       ? "Không nhúng được ảnh: " + photo.problem + "."
       : "Ảnh quá lớn hoặc định dạng không hỗ trợ nhúng; dùng link Drive bên dưới.");
@@ -275,13 +309,16 @@ function blobFromDataUrl_(dataUrl, name) {
   }
 }
 
-var EMBED_MAX_BYTES_ = 2 * 1024 * 1024;
+const EMBED_MAX_BYTES_ = 2 * 1024 * 1024;
 
 function describeBlob_(blob) {
   try {
     const bytes = blob.getBytes();
     return Math.round(bytes.length / 1024) + " KB, khai báo " + blob.getContentType() + ", thực tế " + (sniffImageMime_(bytes) || "không phải JPEG/PNG/GIF");
-  } catch (err) { return "không đọc được blob (" + err + ")"; }
+  } catch (err) {
+    console.warn("[LabMana GAS][Report] describeBlob_ lỗi:", err);
+    return "không đọc được dữ liệu ảnh";
+  }
 }
 
 /**

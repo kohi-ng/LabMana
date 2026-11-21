@@ -1,4 +1,5 @@
 // ============ Drive: tải / xóa ảnh qua Google Apps Script Web App ============
+import { auth, ready } from "./firebase.js";
 import { blobToBase64, blobToDataUrl } from "./utils.js";
 
 export const GAS_URL = "https://script.google.com/macros/s/AKfycby232LaXbc2TC-BXLJlZB9XjFGdzsl5LLnPELJ90lDHww2OzWLD8j2ngZWlEt9n1B0gFA/exec";
@@ -62,6 +63,36 @@ function withJpegExtension(name) {
   return value.replace(/\.[a-z0-9]{1,8}$/i, "") + ".jpg";
 }
 
+async function getOptionalIdToken() {
+  try {
+    if (!auth?.currentUser) {
+      await Promise.race([ready, new Promise(resolve => setTimeout(resolve, 1500))]);
+    }
+    if (!auth?.currentUser || typeof auth.currentUser.getIdToken !== "function") return "";
+    return (await auth.currentUser.getIdToken()) || "";
+  } catch {
+    // Ngoại tuyến hoặc phiên Auth chưa sẵn sàng: vẫn gửi request không kèm token để server quyết định.
+    return "";
+  }
+}
+
+function extractDriveErrorMessage(result) {
+  const raw = result?.error?.message ?? result?.error;
+  if (typeof raw === "string" && raw.trim()) return raw.trim();
+  if (result?.error && typeof result.error === "object") {
+    const code = typeof result.error.code === "string" ? result.error.code.trim() : "";
+    if (code) return `Google Drive từ chối yêu cầu (${code}).`;
+  }
+  return "Google Drive từ chối yêu cầu.";
+}
+
+function normalizeDriveSuccess(result) {
+  const data = result?.data && typeof result.data === "object" && !Array.isArray(result.data)
+    ? result.data
+    : {};
+  return { ...data, ...result, data };
+}
+
 /**
  * Gọi thẳng Apps Script Web App bằng fetch() và đọc JSON trả về.
  * Thay cho cơ chế iframe + postMessage cũ: cơ chế đó từng khiến app báo lỗi/timeout
@@ -72,26 +103,35 @@ function withJpegExtension(name) {
 async function driveRequest(payload, { timeoutMs = 90000 } = {}) {
   if (!isDriveConfigured) throw new Error("NOT_CONFIGURED_DRIVE");
 
+  const idToken = await getOptionalIdToken();
+  const bodyPayload = idToken ? { ...payload, id_token: idToken } : payload;
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(GAS_URL, {
       method: "POST",
       // text/plain tránh preflight CORS (OPTIONS) mà Apps Script Web App không xử lý được;
-      // code.gs vẫn đọc đúng nội dung qua e.postData.contents vì đây vẫn là JSON hợp lệ.
+      // Router.gs vẫn đọc đúng nội dung qua e.postData.contents vì đây vẫn là JSON hợp lệ.
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(bodyPayload),
       signal: controller.signal
     });
     if (!response.ok) throw new Error(`Google Apps Script phản hồi lỗi HTTP ${response.status}.`);
     let result;
     try { result = await response.json(); }
     catch (err) { throw new Error("Không đọc được phản hồi từ Google Apps Script (không phải JSON hợp lệ)."); }
-    if (!result?.ok) throw new Error(result?.error || "Google Drive từ chối yêu cầu.");
-    return result;
+    if (!result?.ok) {
+      const apiErr = new Error(extractDriveErrorMessage(result));
+      if (result?.error && typeof result.error === "object" && result.error.code) {
+        apiErr.gasCode = String(result.error.code);
+      }
+      throw apiErr;
+    }
+    return normalizeDriveSuccess(result);
   } catch (err) {
     if (err.name === "AbortError") {
-      throw new Error("Hết thời gian chờ Google Drive. Kiểm tra mạng rồi thử lại; nếu vẫn lỗi, triển khai lại phiên bản mới của code.gs.");
+      throw new Error("Hết thời gian chờ Google Drive. Kiểm tra mạng rồi thử lại; nếu vẫn lỗi, triển khai lại phiên bản mới của GAS.");
     }
     if (err instanceof TypeError) {
       // fetch() thất bại ở tầng mạng/CORS trước khi có response (mất mạng, bị chặn, URL sai…)
