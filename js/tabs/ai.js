@@ -525,6 +525,15 @@ export function init(host) {
     input: root.querySelector("#ai-input"), model: root.querySelector("#ai-model"), send: root.querySelector("#ai-send")
   };
 
+  // Đo chỗ trống phía trên thanh nhập để popover luôn nằm trọn trong khung (CSS đọc --ai-pop-max).
+  const chatEl = root.querySelector(".ai-chat"), dockEl = root.querySelector(".ai-dock");
+  const fitPop = () => {
+    const room = chatEl.clientHeight - dockEl.offsetHeight - 6;
+    if (room > 0) chatEl.style.setProperty("--ai-pop-max", Math.max(160, Math.floor(room)) + "px");
+  };
+  if (typeof ResizeObserver === "function") { const ro = new ResizeObserver(fitPop); ro.observe(chatEl); ro.observe(dockEl); }
+  window.addEventListener("resize", fitPop);
+
   el.input.addEventListener("input", () => { autoGrow(); updateBar(); });
   el.input.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer: coarse)").matches) { e.preventDefault(); send(); }
@@ -544,7 +553,11 @@ export function init(host) {
       case "ctx-toggle":
         ctxOn = !ctxOn; lsSet(LS_CTX, ctxOn ? "1" : "0");
         renderPop(true); updateBar(); break;
-      case "adv": advOpen = !advOpen; renderPop(); break;
+      case "adv":
+        advOpen = !advOpen; renderPop();
+        // mở ra thì cuộn popover tới phần vừa mở để người dùng thấy ngay
+        if (advOpen) el.pop.querySelector(".ai-adv")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        break;
       case "set": setTuning(currentModel(), t.dataset.key, Number(t.dataset.val)); renderPop(); break;
       case "reset":
         tuning = {}; saveTuning(); renderPop(); break;
