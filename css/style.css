@@ -294,6 +294,11 @@ button.row:active{ background: var(--surface-2); }
 .drive-link-row .link-btn{ font-size:.8125rem; min-height:36px; }
 .step-submit-row{ display:flex; gap:10px; margin:14px 0; }
 .step-submit-row>.btn{ flex:1; min-width:0; min-height:50px; padding:0 10px; }
+.photo-pick-row{ display:flex; gap:10px; margin:14px 0 0; }
+.photo-pick-row>.btn{ flex:1 1 0; min-width:0; min-height:50px; padding:6px 8px; line-height:1.25; text-align:center; overflow-wrap:anywhere; }
+.photo-pick-row + .step-submit-row, .photo-req + .step-submit-row{ margin-top:10px; }
+.photo-req{ margin:6px 0 0; }
+.photo-action.off{ opacity:.45; pointer-events:none; }
 .photo-action{ position:relative; }
 .photo-action input{ position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
 .cancel-edit{ width:100%; margin-top:4px; }

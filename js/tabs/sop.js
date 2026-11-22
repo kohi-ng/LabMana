@@ -269,9 +269,16 @@ function stepView(f) {
           <button type="button" class="link-btn danger" data-act="remove-new-photo" data-photo-index="${index}" ${isSaving || isUploading ? "disabled" : ""}>Bỏ ảnh</button>
         </div>`).join("")}
       </div>
+      <div class="photo-pick-row" role="group" aria-label="Thêm ảnh">
+        <!-- Hai ô riêng: capture="environment" khiến Chrome/Safari mở thẳng camera và mất lựa chọn thư viện ảnh,
+             nên "Chụp ảnh" dùng capture, còn "Chọn từ thư viện" không dùng capture (chọn được nhiều ảnh). -->
+        <label class="btn photo-action${isSaving || isUploading ? " off" : ""}">Chụp ảnh
+          <input type="file" accept="image/*" capture="environment" hidden data-photo="${id}" ${isSaving || isUploading ? "disabled" : ""}></label>
+        <label class="btn photo-action${isSaving || isUploading ? " off" : ""}">Chọn từ thư viện
+          <input type="file" accept="image/*" multiple hidden data-photo="${id}" ${isSaving || isUploading ? "disabled" : ""}></label>
+      </div>
+      ${s.require_photo ? '<div class="muted small photo-req">Bước này bắt buộc có ảnh.</div>' : ""}
       <div class="step-submit-row">
-        <label class="btn photo-action">Chụp / thêm ảnh${s.require_photo ? " (bắt buộc)" : ""}
-          <input type="file" accept="image/*" capture="environment" multiple hidden data-photo="${id}" ${isSaving || isUploading ? "disabled" : ""}></label>
         <button class="btn primary" data-act="save" ${isSaving || isUploading || pendingUpload ? "disabled" : ""}>${isSaving ? "Đang lưu…" : "Lưu"}</button>
       </div>
       ${pendingUpload ? '<span class="muted small">Tải ảnh lên Drive trước khi lưu (ảnh tải xong được lưu cứng lên Firebase ngay).</span>' : ""}
